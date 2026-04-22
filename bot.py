@@ -8,16 +8,14 @@ Commands:
   /weekly       - Last 7 days summary + CSV
   /monthly      - Last 30 days summary + CSV
   /2months      - Last 60 days summary + CSV
-  /toppins      - Top 10 performing pins (last 30 days)
-  /audience     - Audience insights (age, gender, country, device)
-  /profile      - Profile overview (followers, views, boards, pins)
-  /boards       - Per-board analytics CSV
+  /toppins      - 10 most recent pins
+  /audience     - Audience overview
+  /profile      - Profile overview
+  /boards       - All boards as CSV
 
 Accounts loaded from env:
   PINTEREST_ACCOUNT_1_NAME=Browchelyas
   PINTEREST_ACCOUNT_1_TOKEN=pina_xxx
-  PINTEREST_ACCOUNT_2_NAME=Brand2
-  PINTEREST_ACCOUNT_2_TOKEN=pina_yyy
 """
 
 import os
@@ -46,7 +44,7 @@ log = logging.getLogger(__name__)
 
 
 # ── Load accounts ──────────────────────────────────────────────────────────────
-def load_accounts() -> dict[str, str]:
+def load_accounts() -> dict:
     accounts = {}
     i = 1
     while True:
@@ -94,7 +92,7 @@ CSV_HEADERS = [
     "Saves", "Save Rate",
 ]
 
-# ── Pinterest API helpers ──────────────────────────────────────────────────────
+# ── Pinterest API ──────────────────────────────────────────────────────────────
 
 def ph(token: str) -> dict:
     return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
@@ -102,17 +100,17 @@ def ph(token: str) -> dict:
 
 def get_user_analytics(token: str, start: date, end: date) -> dict:
     params = {
-        "start_date": start.strftime("%Y-%m-%d"),
-        "end_date":   end.strftime("%Y-%m-%d"),
+        "start_date":   start.strftime("%Y-%m-%d"),
+        "end_date":     end.strftime("%Y-%m-%d"),
         "metric_types": ",".join(METRIC_KEYS),
-        "split_field": "NO_SPLIT",
+        "split_field":  "NO_SPLIT",
     }
     r = requests.get(f"{PINTEREST_BASE}/user_account/analytics", headers=ph(token), params=params, timeout=15)
     r.raise_for_status()
     return r.json()
 
 
-def get_analytics_chunked(token: str, start: date, end: date) -> dict[str, dict]:
+def get_analytics_chunked(token: str, start: date, end: date) -> dict:
     all_daily = {}
     chunk_start = start
     while chunk_start <= end:
@@ -123,7 +121,7 @@ def get_analytics_chunked(token: str, start: date, end: date) -> dict[str, dict]
     return all_daily
 
 
-def flatten_analytics(raw: dict) -> dict[str, dict]:
+def flatten_analytics(raw: dict) -> dict:
     result = {}
     for entry in raw.get("all", {}).get("daily_metrics", []):
         result[entry.get("date", "")] = entry.get("metrics", {})
@@ -136,43 +134,21 @@ def get_profile(token: str) -> dict:
     return r.json()
 
 
-def get_top_pins(token: str, start: date, end: date) -> list:
-    params = {
-        "start_date": start.strftime("%Y-%m-%d"),
-        "end_date":   end.strftime("%Y-%m-%d"),
-        "metric_types": "IMPRESSION,ENGAGEMENT,PIN_CLICK,OUTBOUND_CLICK,SAVE",
-        "sort_by": "IMPRESSION",
-        "page_size": 10,
-    }
-    r = requests.get(f"{PINTEREST_BASE}/user_account/analytics/top_pins", headers=ph(token), params=params, timeout=15)
-    r.raise_for_status()
-    return r.json().get("items", [])
-
-
-def get_audience_insights(token: str) -> dict:
+def get_pins(token: str) -> list:
     r = requests.get(
-        f"{PINTEREST_BASE}/user_account/followers",
+        f"{PINTEREST_BASE}/pins",
         headers=ph(token),
-        params={"page_size": 1},
+        params={"page_size": 10},
         timeout=15,
     )
     r.raise_for_status()
-    return r.json()
+    return r.json().get("items", [])
 
 
 def get_boards(token: str) -> list:
     r = requests.get(f"{PINTEREST_BASE}/boards", headers=ph(token), params={"page_size": 100}, timeout=15)
     r.raise_for_status()
     return r.json().get("items", [])
-
-
-def get_board_pins_count(token: str, board_id: str) -> int:
-    try:
-        r = requests.get(f"{PINTEREST_BASE}/boards/{board_id}", headers=ph(token), timeout=10)
-        r.raise_for_status()
-        return r.json().get("pin_count", 0)
-    except Exception:
-        return 0
 
 
 # ── Formatting helpers ─────────────────────────────────────────────────────────
@@ -199,9 +175,14 @@ def fmt_date_csv(date_str: str) -> str:
     except: return date_str
 
 
-def compute_totals_and_averages(daily: dict) -> tuple[dict, dict]:
+def safe(text) -> str:
+    """Strip markdown special characters from user-generated text."""
+    return (text or "").replace("*", "").replace("_", "").replace("`", "").replace("[", "").replace("]", "")
+
+
+def compute_totals_and_averages(daily: dict) -> tuple:
     totals = {k: 0.0 for k in METRIC_KEYS}
-    days = len(daily)
+    days   = len(daily)
     for m in daily.values():
         for k in METRIC_KEYS:
             totals[k] += float(m.get(k, 0) or 0)
@@ -212,7 +193,7 @@ def compute_totals_and_averages(daily: dict) -> tuple[dict, dict]:
 def build_single_day_message(account_name: str, target_date: date, metrics: dict) -> str:
     lines = [
         "📊 *Pinterest Analytics*",
-        f"🏷️ *Account: {account_name}*",
+        f"🏷️ *Account: {safe(account_name)}*",
         f"📅 *{target_date.strftime('%d %B %Y')}*",
         "─────────────────────",
     ]
@@ -228,7 +209,7 @@ def build_summary_message(account_name: str, title: str, start: date, end: date,
     days = len(daily)
     lines = [
         f"📊 *{title}*",
-        f"🏷️ *Account: {account_name}*",
+        f"🏷️ *Account: {safe(account_name)}*",
         f"📅 *{start.strftime('%d %b %Y')} → {end.strftime('%d %b %Y')}* ({days} days)",
         "─────────────────────",
         "*📦 Totals*",
@@ -245,13 +226,13 @@ def build_summary_message(account_name: str, title: str, start: date, end: date,
 
 
 def build_analytics_csv(daily: dict) -> io.BytesIO:
-    buf = io.StringIO()
+    buf    = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=CSV_HEADERS)
     writer.writeheader()
     totals = {k: 0.0 for k in METRIC_KEYS}
-    days = len(daily)
+    days   = len(daily)
     for day_str in sorted(daily.keys()):
-        m = daily[day_str]
+        m   = daily[day_str]
         row = {"Date": fmt_date_csv(day_str)}
         for key, label in zip(METRIC_KEYS, CSV_HEADERS[1:]):
             val = float(m.get(key, 0) or 0)
@@ -268,16 +249,16 @@ def build_analytics_csv(daily: dict) -> io.BytesIO:
     return io.BytesIO(buf.getvalue().encode("utf-8"))
 
 
-def build_top_pins_message(account_name: str, pins: list, start: date, end: date) -> str:
+def build_pins_message(account_name: str, pins: list) -> str:
     lines = [
         "📌 *Recent Pins*",
-        f"🏷️ *Account: {account_name}*",
+        f"🏷️ *Account: {safe(account_name)}*",
         "─────────────────────",
     ]
     for i, pin in enumerate(pins[:10], 1):
         pin_id = pin.get("id", "N/A")
-        title  = (pin.get("title") or "No title").replace("*","").replace("_","").replace("`","").replace("[","")
-        desc   = (pin.get("description") or "")[:60].replace("*","").replace("_","").replace("`","").replace("[","")
+        title  = safe(pin.get("title") or "No title")[:50]
+        desc   = safe(pin.get("description") or "")[:60]
         board  = pin.get("board_id", "N/A")
         link   = pin.get("link") or "No link"
         lines.append(
@@ -292,23 +273,42 @@ def build_top_pins_message(account_name: str, pins: list, start: date, end: date
     return "\n".join(lines)
 
 
-def build_audience_message(account_name: str, data: dict) -> str:
-    profile = get_profile(list(ACCOUNTS.values())[0])
+def build_profile_message(account_name: str, profile: dict) -> str:
+    # No parse_mode used for this message — plain text only
+    return (
+        f"🏠 Profile Overview\n"
+        f"Account: {account_name}\n"
+        f"─────────────────────\n"
+        f"👤 Username: @{profile.get('username', 'N/A')}\n"
+        f"🏢 Business: {profile.get('business_name', 'N/A')}\n"
+        f"👥 Followers: {fmt_number(profile.get('follower_count', 0))}\n"
+        f"👣 Following: {fmt_number(profile.get('following_count', 0))}\n"
+        f"📅 Monthly Views: {fmt_number(profile.get('monthly_views', 0))}\n"
+        f"📌 Total Pins: {fmt_number(profile.get('pin_count', 0))}\n"
+        f"📋 Total Boards: {fmt_number(profile.get('board_count', 0))}\n"
+        f"🔗 Website: {profile.get('website_url', 'N/A')}\n"
+        f"📝 About: {(profile.get('about') or '')[:100]}\n"
+        f"─────────────────────\n"
+        f"Live profile data 🔴"
+    )
+
+
+def build_audience_message(account_name: str, profile: dict) -> str:
     lines = [
         "👥 *Audience Overview*",
-        f"🏷️ *Account: {account_name}*",
+        f"🏷️ *Account: {safe(account_name)}*",
         "─────────────────────",
         f"👥 *Total Followers:* {fmt_number(profile.get('follower_count', 0))}",
         f"📅 *Monthly Views:* {fmt_number(profile.get('monthly_views', 0))}",
         f"👣 *Following:* {fmt_number(profile.get('following_count', 0))}",
         "─────────────────────",
-        "⚠️ _Detailed audience insights (age, gender, country) require Pinterest API partner approval._",
+        "⚠️ _Detailed audience insights require Pinterest API partner approval._",
         "_Use /profile for full account stats_ 🔴",
     ]
     return "\n".join(lines)
 
 
-def build_boards_csv(account_name: str, boards: list) -> io.BytesIO:
+def build_boards_csv(boards: list) -> io.BytesIO:
     headers = ["Board Name", "Description", "Pin Count", "Privacy", "Created At", "Board ID"]
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=headers)
@@ -319,30 +319,10 @@ def build_boards_csv(account_name: str, boards: list) -> io.BytesIO:
             "Description": board.get("description", ""),
             "Pin Count":   board.get("pin_count", 0),
             "Privacy":     board.get("privacy", ""),
-            "Created At":  board.get("created_at", "")[:10] if board.get("created_at") else "",
+            "Created At":  (board.get("created_at") or "")[:10],
             "Board ID":    board.get("id", ""),
         })
     return io.BytesIO(buf.getvalue().encode("utf-8"))
-
-
-def build_profile_message(account_name: str, profile: dict) -> str:
-    lines = [
-        "🏠 *Profile Overview*",
-        f"🏷️ *Account: {account_name}*",
-        "─────────────────────",
-        f"👤 *Username:* @{profile.get('username', 'N/A')}",
-        f"🏢 *Business Name:* {profile.get('business_name', 'N/A')}",
-        f"👥 *Followers:* {fmt_number(profile.get('follower_count', 0))}",
-        f"👣 *Following:* {fmt_number(profile.get('following_count', 0))}",
-        f"📅 *Monthly Views:* {fmt_number(profile.get('monthly_views', 0))}",
-        f"📌 *Total Pins:* {fmt_number(profile.get('pin_count', 0))}",
-        f"📋 *Total Boards:* {fmt_number(profile.get('board_count', 0))}",
-        f"🔗 *Website:* {profile.get('website_url', 'N/A')}",
-        f"📝 *About:* {(profile.get('about') or '')[:100].replace('*','').replace('_','').replace('`','').replace('[','')}",
-        "─────────────────────",
-        "_Live profile data_ 🔴",
-    ]
-    return "\n".join(lines)
 
 
 # ── Account picker ─────────────────────────────────────────────────────────────
@@ -354,13 +334,11 @@ def account_keyboard(action: str) -> InlineKeyboardMarkup:
     ])
 
 
-def single_account() -> str | None:
+def single_account():
     if len(ACCOUNTS) == 1:
         return list(ACCOUNTS.keys())[0]
     return None
 
-
-# ── Generic command dispatcher ─────────────────────────────────────────────────
 
 async def dispatch(update: Update, action: str, prompt: str):
     name = single_account()
@@ -382,34 +360,27 @@ async def run_action(update: Update, action: str, account_name: str):
 
     if action == "latest":
         await do_single_day(update, account_name, token, end)
-
     elif action == "weekly":
         await do_range_report(update, account_name, token,
                               "Weekly Report (Last 7 Days)",
                               end - timedelta(days=6), end,
                               f"pinterest_weekly_{account_name}_{end.strftime('%Y%m%d')}.csv")
-
     elif action == "monthly":
         await do_range_report(update, account_name, token,
                               "Monthly Report (Last 30 Days)",
                               end - timedelta(days=29), end,
                               f"pinterest_monthly_{account_name}_{end.strftime('%Y%m%d')}.csv")
-
     elif action == "2months":
         await do_range_report(update, account_name, token,
                               "2 Month Report (Last 60 Days)",
                               end - timedelta(days=59), end,
                               f"pinterest_2months_{account_name}_{end.strftime('%Y%m%d')}.csv")
-
     elif action == "toppins":
-        await do_top_pins(update, account_name, token, end, end)
-
+        await do_pins(update, account_name, token)
     elif action == "audience":
         await do_audience(update, account_name, token)
-
     elif action == "profile":
         await do_profile(update, account_name, token)
-
     elif action == "boards":
         await do_boards(update, account_name, token)
 
@@ -419,9 +390,9 @@ async def run_action(update: Update, action: str, account_name: str):
 async def do_single_day(update: Update, account_name: str, token: str, target_date: date):
     msg = await update.message.reply_text("⏳ Fetching analytics…")
     try:
-        raw      = get_user_analytics(token, target_date, target_date)
-        daily    = flatten_analytics(raw)
-        metrics  = daily.get(target_date.strftime("%Y-%m-%d"), {})
+        raw     = get_user_analytics(token, target_date, target_date)
+        daily   = flatten_analytics(raw)
+        metrics = daily.get(target_date.strftime("%Y-%m-%d"), {})
         if not metrics:
             await msg.edit_text(
                 f"⚠️ No data for *{target_date.strftime('%d %B %Y')}*. Pinterest data may not be ready yet.",
@@ -454,14 +425,14 @@ async def do_range_report(update: Update, account_name: str, token: str,
         log.exception("Error"); await msg.edit_text(f"❌ Error: {e}")
 
 
-async def do_top_pins(update: Update, account_name: str, token: str, start: date, end: date):
-    msg = await update.message.reply_text("⏳ Fetching top pins…")
+async def do_pins(update: Update, account_name: str, token: str):
+    msg = await update.message.reply_text("⏳ Fetching recent pins…")
     try:
-        pins = get_top_pins(token, start, end)
+        pins = get_pins(token)
         if not pins:
-            await msg.edit_text("⚠️ No pin data available for this period.", parse_mode="Markdown")
+            await msg.edit_text("⚠️ No pins found.", parse_mode="Markdown")
             return
-        await msg.edit_text(build_top_pins_message(account_name, pins, start, end), parse_mode="Markdown")
+        await msg.edit_text(build_pins_message(account_name, pins), parse_mode="Markdown")
     except requests.HTTPError as e:
         await msg.edit_text(f"❌ API error: `{e.response.status_code}`\n{e.response.text[:300]}", parse_mode="Markdown")
     except Exception as e:
@@ -469,10 +440,10 @@ async def do_top_pins(update: Update, account_name: str, token: str, start: date
 
 
 async def do_audience(update: Update, account_name: str, token: str):
-    msg = await update.message.reply_text("⏳ Fetching audience insights…")
+    msg = await update.message.reply_text("⏳ Fetching audience data…")
     try:
-        data = get_audience_insights(token)
-        await msg.edit_text(build_audience_message(account_name, data), parse_mode="Markdown")
+        profile = get_profile(token)
+        await msg.edit_text(build_audience_message(account_name, profile), parse_mode="Markdown")
     except requests.HTTPError as e:
         await msg.edit_text(f"❌ API error: `{e.response.status_code}`\n{e.response.text[:300]}", parse_mode="Markdown")
     except Exception as e:
@@ -483,9 +454,10 @@ async def do_profile(update: Update, account_name: str, token: str):
     msg = await update.message.reply_text("⏳ Fetching profile…")
     try:
         profile = get_profile(token)
-        await msg.edit_text(build_profile_message(account_name, profile), parse_mode="Markdown")
+        # No parse_mode to avoid markdown issues with special chars in bio/website
+        await msg.edit_text(build_profile_message(account_name, profile))
     except requests.HTTPError as e:
-        await msg.edit_text(f"❌ API error: `{e.response.status_code}`\n{e.response.text[:300]}", parse_mode="Markdown")
+        await msg.edit_text(f"❌ API error: {e.response.status_code}\n{e.response.text[:300]}")
     except Exception as e:
         log.exception("Error"); await msg.edit_text(f"❌ Error: {e}")
 
@@ -495,19 +467,14 @@ async def do_boards(update: Update, account_name: str, token: str):
     try:
         boards = get_boards(token)
         if not boards:
-            await msg.edit_text("⚠️ No boards found.", parse_mode="Markdown")
+            await msg.edit_text("⚠️ No boards found.")
             return
-        csv_buf  = build_boards_csv(account_name, boards)
-        filename = f"pinterest_boards_{account_name}.csv"
         await update.message.reply_document(
-            document=InputFile(csv_buf, filename=filename),
-            caption=f"📋 *{account_name}* — {len(boards)} boards",
-            parse_mode="Markdown",
+            document=InputFile(build_boards_csv(boards), filename=f"pinterest_boards_{account_name}.csv"),
+            caption=f"📋 {account_name} — {len(boards)} boards",
         )
-        await msg.edit_text(
-            f"✅ *{account_name}* has *{len(boards)} boards*.\nFull details in the CSV above. 🔴",
-            parse_mode="Markdown",
-        )
+        await msg.edit_text(f"✅ *{safe(account_name)}* has *{len(boards)} boards*. Full details in the CSV above. 🔴",
+                            parse_mode="Markdown")
     except requests.HTTPError as e:
         await msg.edit_text(f"❌ API error: `{e.response.status_code}`\n{e.response.text[:300]}", parse_mode="Markdown")
     except Exception as e:
@@ -526,10 +493,10 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• `/monthly` — Last 30 days summary + CSV\n"
         "• `/2months` — Last 60 days summary + CSV\n\n"
         "*Extra Insights:*\n"
-        "• `/toppins` — Top 10 performing pins (last 30 days)\n"
-        "• `/audience` — Audience insights (age, gender, country, device)\n"
-        "• `/profile` — Profile overview (followers, views, pins)\n"
-        "• `/boards` — All boards + pin counts as CSV\n\n"
+        "• `/toppins` — Your 10 most recent pins\n"
+        "• `/audience` — Audience overview\n"
+        "• `/profile` — Profile overview\n"
+        "• `/boards` — All boards as CSV\n\n"
         "• `/help` — Show this message\n\n"
         "💡 _Pinterest analytics have a ~3 day delay_",
         parse_mode="Markdown",
@@ -551,10 +518,10 @@ async def cmd_2months(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await dispatch(update, "2months", "2 Month Report")
 
 async def cmd_toppins(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await dispatch(update, "toppins", "Top Pins")
+    await dispatch(update, "toppins", "Recent Pins")
 
 async def cmd_audience(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await dispatch(update, "audience", "Audience Insights")
+    await dispatch(update, "audience", "Audience Overview")
 
 async def cmd_profile(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await dispatch(update, "profile", "Profile Overview")
@@ -573,7 +540,7 @@ async def handle_account_pick(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("❌ Account not found.")
         return
     await query.edit_message_text(
-        f"⏳ Fetching *{action}* for *{account_name}*…", parse_mode="Markdown"
+        f"⏳ Fetching *{action}* for *{safe(account_name)}*…", parse_mode="Markdown"
     )
     update.message = query.message
     await run_action(update, action, account_name)
