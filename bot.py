@@ -270,24 +270,25 @@ def build_analytics_csv(daily: dict) -> io.BytesIO:
 
 def build_top_pins_message(account_name: str, pins: list, start: date, end: date) -> str:
     lines = [
-        "📌 *Top 10 Pins by Impressions*",
+        "📌 *Recent Pins*",
         f"🏷️ *Account: {account_name}*",
-        f"📅 *{start.strftime('%d %b %Y')} → {end.strftime('%d %b %Y')}*",
         "─────────────────────",
     ]
-    for i, item in enumerate(pins[:10], 1):
-        pin_id  = item.get("pin_id", "N/A")
-        metrics = item.get("metrics", {})
-        imp     = fmt_number(metrics.get("IMPRESSION", 0))
-        eng     = fmt_number(metrics.get("ENGAGEMENT", 0))
-        saves   = fmt_number(metrics.get("SAVE", 0))
-        clicks  = fmt_number(metrics.get("OUTBOUND_CLICK", 0))
+    for i, pin in enumerate(pins[:10], 1):
+        pin_id = pin.get("id", "N/A")
+        title  = (pin.get("title") or "No title").replace("*","").replace("_","").replace("`","").replace("[","")
+        desc   = (pin.get("description") or "")[:60].replace("*","").replace("_","").replace("`","").replace("[","")
+        board  = pin.get("board_id", "N/A")
+        link   = pin.get("link") or "No link"
         lines.append(
-            f"\n*#{i}* `{pin_id}`\n"
-            f"  👁️ {imp}  💬 {eng}  ❤️ {saves}  🔗 {clicks}"
+            f"\n*#{i}* {title}\n"
+            f"  ID: {pin_id}\n"
+            f"  Board: {board}\n"
+            f"  {desc}\n"
+            f"  {link}"
         )
-    lines.append("─────────────────────")
-    lines.append("_Sorted by Impressions_ 🔴")
+    lines.append("\n─────────────────────")
+    lines.append("_Your 10 most recent pins_ 🔴")
     return "\n".join(lines)
 
 
@@ -337,7 +338,7 @@ def build_profile_message(account_name: str, profile: dict) -> str:
         f"📌 *Total Pins:* {fmt_number(profile.get('pin_count', 0))}",
         f"📋 *Total Boards:* {fmt_number(profile.get('board_count', 0))}",
         f"🔗 *Website:* {profile.get('website_url', 'N/A')}",
-        f"📝 *About:* {profile.get('about', 'N/A')[:100]}",
+        f"📝 *About:* {(profile.get('about') or '')[:100].replace('*','').replace('_','').replace('`','').replace('[','')}",
         "─────────────────────",
         "_Live profile data_ 🔴",
     ]
@@ -401,8 +402,7 @@ async def run_action(update: Update, action: str, account_name: str):
                               f"pinterest_2months_{account_name}_{end.strftime('%Y%m%d')}.csv")
 
     elif action == "toppins":
-        await do_top_pins(update, account_name, token,
-                          end - timedelta(days=29), end)
+        await do_top_pins(update, account_name, token, end, end)
 
     elif action == "audience":
         await do_audience(update, account_name, token)
